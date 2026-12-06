@@ -3,7 +3,7 @@
 All notable changes to samsara are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.2.2]
 
 ### Fixed
 - **Rotation never ran on current opencode.** samsara waited for a `server.json` registration
@@ -84,7 +84,8 @@ Initial release.
 - One-click `install.sh`, CI (fmt/clippy/test on Linux + macOS), and tag-driven release
   binaries for macOS (arm64/x64) and Linux (arm64/x64, musl-static).
 
-[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/vishalmakwana111/samsara/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vishalmakwana111/samsara/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vishalmakwana111/samsara/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/vishalmakwana111/samsara/compare/v0.1.1...v0.1.2
