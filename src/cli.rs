@@ -138,6 +138,13 @@ pub enum Command {
         #[arg(long)]
         debug_events: bool,
     },
+    /// One-time setup: finds opencode, creates the server password, and saves the config.
+    Setup,
+    /// Open the opencode TUI attached to samsara's server. Extra args go to opencode.
+    Opencode {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -184,6 +191,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Service { action } => crate::service::run(action),
         Command::Secure { action } => cmd_secure(action),
         Command::Watch => crate::watcher::watch().await,
+        Command::Setup => crate::server::setup(),
+        Command::Opencode { args } => crate::server::attach(args),
         Command::Daemon {
             default_cooldown,
             dir,

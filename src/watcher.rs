@@ -37,6 +37,8 @@ pub async fn run(
             anyhow::bail!("a samsara daemon is already running (pid {pid})");
         }
         crate::service::write_pidfile()?;
+        // Keep `opencode serve` running for the configured URL (no-op if not set up).
+        tokio::spawn(crate::server::supervise());
         println!(
             "{}",
             crate::ui::constellation(&store.keys, store.active.as_deref(), 1.0)

@@ -3,6 +3,13 @@
 All notable changes to samsara are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.2.3]
+
+### Added
+- `samsara setup` (one time): finds opencode, creates the server password, and saves the config.
+- The daemon runs `opencode serve` itself and restarts it if it stops.
+- `samsara opencode [args]` opens the opencode TUI attached to samsara's server.
+
 ## [0.2.2]
 
 ### Fixed
@@ -84,7 +91,8 @@ Initial release.
 - One-click `install.sh`, CI (fmt/clippy/test on Linux + macOS), and tag-driven release
   binaries for macOS (arm64/x64) and Linux (arm64/x64, musl-static).
 
-[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/vishalmakwana111/samsara/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/vishalmakwana111/samsara/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vishalmakwana111/samsara/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vishalmakwana111/samsara/compare/v0.1.2...v0.2.0

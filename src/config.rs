@@ -43,6 +43,10 @@ pub struct Settings {
     /// uses the registration file opencode writes for `lildax` daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_url: Option<String>,
+    /// Absolute path of the opencode binary that `samsara setup` found. The daemon runs
+    /// under launchd, which has a minimal PATH, so it needs the full path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_bin: Option<String>,
 }
 
 impl Default for Settings {
@@ -54,6 +58,7 @@ impl Default for Settings {
             notify_webhook: None,
             keychain: false,
             opencode_url: None,
+            opencode_bin: None,
         }
     }
 }
