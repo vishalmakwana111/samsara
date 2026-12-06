@@ -1,5 +1,6 @@
 //! samsara — auto-rotating opencode Zen API-key supervisor.
 
+mod accounts;
 mod authfile;
 mod cli;
 mod config;

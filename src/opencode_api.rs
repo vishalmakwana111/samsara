@@ -12,6 +12,30 @@ use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// One console org opencode can switch to (`GET /experimental/console/orgs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleOrg {
+    #[serde(rename = "accountID")]
+    pub account_id: String,
+    pub account_email: String,
+    #[serde(rename = "orgID")]
+    pub org_id: String,
+    pub org_name: String,
+    pub active: bool,
+}
+
+impl ConsoleOrg {
+    /// Stable id samsara uses to track this org's cooldown.
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.account_id, self.org_id)
+    }
+    /// Human label, e.g. `you@example.com · Default`.
+    pub fn label(&self) -> String {
+        format!("{} · {}", self.account_email, self.org_name)
+    }
+}
+
 /// A user prompt that never got an answer, replayable on the new key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -116,6 +140,49 @@ impl Api {
     /// A short JSON call (bounded by `CALL_TIMEOUT`).
     fn call(&self, method: Method, path: &str) -> RequestBuilder {
         self.request(method, path).timeout(CALL_TIMEOUT)
+    }
+
+    /// True when a logged-in console account manages the `opencode` provider. In that case
+    /// opencode authenticates with the account's token and ignores the auth.json key.
+    pub async fn console_manages_opencode(&self) -> Result<bool> {
+        let v: Value = self
+            .call(Method::GET, "/experimental/console")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(v["consoleManagedProviders"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p == "opencode")))
+    }
+
+    /// Every console org across all accounts logged in to opencode.
+    pub async fn console_orgs(&self) -> Result<Vec<ConsoleOrg>> {
+        let v: Value = self
+            .call(Method::GET, "/experimental/console/orgs")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        serde_json::from_value(v["orgs"].clone()).context("decoding console orgs")
+    }
+
+    /// Make `org` the active console account/org (persisted by opencode).
+    pub async fn console_switch(&self, org: &ConsoleOrg) -> Result<()> {
+        let ok: bool = self
+            .call(Method::POST, "/experimental/console/switch")
+            .json(&json!({ "accountID": org.account_id, "orgID": org.org_id }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if !ok {
+            bail!("opencode refused to switch to {}", org.label());
+        }
+        Ok(())
     }
 
     /// Dispose every opencode instance so each reloads auth.json on its next request.

@@ -150,6 +150,22 @@ If you already run your own `opencode serve`, skip `samsara setup` and set it up
 `samsara config --opencode-url <url> --opencode-password-stdin`. The daemon then uses that server
 and does not start one.
 
+### Multiple opencode accounts (`/connect` logins)
+
+If you're logged in to opencode with `/connect` (or `opencode account login`), opencode uses that
+account's login and **ignores the keys in `auth.json`**. samsara detects this and rotates
+**accounts** instead of keys:
+
+```sh
+# in opencode: /connect → OpenCode → approve in the browser (repeat for each account)
+samsara accounts           # list logged-in accounts, which is active, cooldowns
+```
+
+On a paid-plan limit (Go or credits), samsara cools the active account until its reset, switches
+opencode to the next logged-in account (`POST /experimental/console/switch`), reloads, and re-sends
+your last message. **Free-tier limits never switch accounts:** cycling free accounts to get around
+the free cap is against opencode's terms. Add credits or Go instead.
+
 ## The look — a constellation
 
 Your keys are stars. Active = bright **gold**, ready = **green**, cooling = dim **cyan** that

@@ -16,6 +16,9 @@ pub struct LimitHit {
     pub message: String,
     /// The opencode session that hit the limit, if we could identify it.
     pub session: Option<String>,
+    /// True for opencode's free-tier limit (`free_tier_limit`). Account rotation never
+    /// switches on these: cycling free accounts to dodge the free cap is against opencode's terms.
+    pub free_tier: bool,
 }
 
 /// What happened when we tried to rotate.
@@ -137,6 +140,7 @@ mod tests {
             retry_after_secs: Some(3600),
             message: "12h limit".into(),
             session: None,
+            free_tier: false,
         };
         let outcome = decide(
             &mut s,
@@ -163,6 +167,7 @@ mod tests {
             retry_after_secs: None,
             message: "limit".into(),
             session: None,
+            free_tier: false,
         };
         decide(
             &mut s,
@@ -182,6 +187,7 @@ mod tests {
             retry_after_secs: Some(1000),
             message: "limit".into(),
             session: None,
+            free_tier: false,
         };
         // active a gets cooled to 2000; b cools to 5000 → all cooling, soonest = 2000
         let outcome = decide(
@@ -201,6 +207,7 @@ mod tests {
             retry_after_secs: None,
             message: "x".into(),
             session: None,
+            free_tier: false,
         };
         assert_eq!(
             decide(
