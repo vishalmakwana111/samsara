@@ -131,25 +131,24 @@ opencode reads its Zen credential from `~/.local/share/opencode/auth.json` under
    that session's last unanswered text prompt (same model and agent) on the new key. Prompts
    with files or other non-text parts are not re-sent; samsara logs a message to send them again.
 
-### Setup with a configured `opencode serve` (recommended)
+### Setup (one time)
 
-opencode's TUI does not expose a server samsara can reach. Run opencode as a server and attach
-the TUI to it:
+opencode's TUI can't be reached by samsara on its own. samsara runs `opencode serve` for you,
+and you open opencode through samsara:
 
 ```sh
-export OPENCODE_SERVER_PASSWORD='choose-a-password'
-opencode serve --port 4096                     # keep running (e.g. in tmux or a launchd job)
-opencode attach http://127.0.0.1:4096          # use this instead of plain `opencode`
-
-printf '%s\n' "$OPENCODE_SERVER_PASSWORD" | samsara config --opencode-url http://127.0.0.1:4096 --opencode-password-stdin
-samsara service install                        # daemon watches the server and rotates keys
+samsara setup              # finds opencode, creates a server password, saves config
+samsara service install    # starts the daemon, which keeps opencode serve running
+samsara opencode           # use this instead of plain `opencode`
 ```
 
-Rotation was tested end to end against `opencode serve` from opencode 1.18.32. The `attach` step
-comes from opencode's source and was not run interactively. Samsara does not start or restart
-the server itself.
-Without `opencode_url`, samsara only works with the `lildax` registration file, which the
-shipped `opencode` binary does not write.
+`samsara opencode` passes any extra arguments to opencode. The daemon restarts the server if it
+stops. Rotation was tested end to end against opencode 1.18.32. The interactive `samsara opencode`
+TUI was only checked to start and attach without errors.
+
+If you already run your own `opencode serve`, skip `samsara setup` and set it up manually with
+`samsara config --opencode-url <url> --opencode-password-stdin`. The daemon then uses that server
+and does not start one.
 
 ## The look — a constellation
 

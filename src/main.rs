@@ -14,6 +14,7 @@ mod opencode_api;
 mod paths;
 mod rotor;
 mod secrets;
+mod server;
 mod service;
 mod ui;
 mod update;
