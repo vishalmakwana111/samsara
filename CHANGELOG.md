@@ -5,6 +5,25 @@ All notable changes to samsara are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+- **Rotation never ran on current opencode.** samsara waited for a `server.json` registration
+  that the shipped `opencode` binary does not write. It now connects to a configured
+  `opencode serve` (`samsara config --opencode-url …`).
+- **Free-tier limits cooled a key for seconds.** Opencode's `next` time for a free-tier limit is a
+  seconds-long backoff. Only account (Go) limits with a known reset now set the cooldown; others
+  use the default.
+- **Key swap did not take effect.** Opencode caches the key per instance. samsara now calls
+  `POST /global/dispose` on the configured server instead of killing it.
+- **Session turns stalled or died after a limit.** After the reload, samsara re-sends the
+  session's last unanswered text prompt on the new key.
+- **One limit could burn every key.** Limit events are ignored for 60s after a switch.
+- **Events from other projects were missed.** The daemon uses `/global/event`, which covers
+  every directory.
+
+### Added
+- `samsara config --opencode-url / --opencode-password-stdin / --clear-opencode`.
+- `status` and `doctor` report whether the configured `opencode serve` is reachable.
+
 ## [0.2.1]
 
 ### Added

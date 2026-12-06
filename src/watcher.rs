@@ -1,22 +1,22 @@
 //! The supervisor daemon: subscribe to opencode's event stream, detect usage-limit
 //! hits, and rotate the active Zen key.
 //!
-//! Event stream: `GET {server}/api/event` (SSE) — `event.subscribe`
-//! (`packages/protocol/src/groups/event.ts:35`). The usage-limit signal is a session
-//! status of `type: "retry"` carrying `action.reason ∈ {account_rate_limit, free_tier_limit}`
-//! and an absolute `next` retry time (`packages/opencode/src/session/processor.ts:661-673`,
-//! `session/retry.ts:76-121`). The exact event envelope is confirmed at runtime via
-//! `--debug-events`; detection here searches for the marker recursively so it is robust to
-//! the surrounding shape.
+//! Event stream: `GET {server}/api/event` (SSE). Verified against opencode v1.18.32:
+//! the envelope is `{id, type, data}`, and a limit shows up as `session.status` with
+//! `status.type == "retry"`, `status.action.reason ∈ {account_rate_limit, free_tier_limit}`
+//! and `status.next` (ms epoch). Source: `packages/opencode/src/session/retry.ts`,
+//! `packages/schema/src/session-status-event.ts`. Detection searches recursively, so it does
+//! not depend on the exact envelope.
 
+use crate::config::Settings;
 use crate::keystore::KeyStore;
 use crate::local;
 use crate::model::now_secs;
+use crate::opencode_api::Api;
 use crate::rotor::{self, LimitHit};
 use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use reqwest::header::AUTHORIZATION;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -58,17 +58,17 @@ pub async fn run(
         }
     }
 
-    let client = reqwest::Client::new();
     let mut backoff = Duration::from_secs(1);
     let mut usage = Usage::new(KeyStore::load().ok().and_then(|s| s.active));
+    let mut guard = HitGuard::default();
 
     loop {
         let result = connect_and_watch(
-            &client,
             dir.as_deref(),
             default_cooldown,
             debug_events,
             &mut usage,
+            &mut guard,
         )
         .await;
         // Persist accumulated usage before we (possibly) idle in reconnect backoff, so
@@ -139,27 +139,55 @@ impl Usage {
     }
 }
 
+/// Seconds after a rotation during which further limit events are ignored. opencode can
+/// still deliver buffered retry events from the session that just hit the limit; without
+/// this guard each one would burn another key in a row.
+const SETTLE_SECS: u64 = 60;
+
+/// Suppresses limit events for `SETTLE_SECS` after one has been handled.
+#[derive(Debug, Default)]
+struct HitGuard {
+    until: u64,
+}
+
+impl HitGuard {
+    fn arm(&mut self, now: u64) {
+        self.until = now.saturating_add(SETTLE_SECS);
+    }
+    fn suppressed(&self, now: u64) -> bool {
+        now < self.until
+    }
+}
+
+/// The opencode server samsara talks to: the configured `opencode serve` if `opencode_url`
+/// is set (reloaded by dispose), otherwise a registered lildax daemon (reloaded by SIGTERM).
 async fn connect_and_watch(
-    client: &reqwest::Client,
     dir: Option<&str>,
     default_cooldown: Duration,
     debug_events: bool,
     usage: &mut Usage,
+    guard: &mut HitGuard,
 ) -> Result<()> {
-    let reg = local::registration()?
-        .filter(|r| local::pid_alive(r.pid))
-        .context("opencode daemon is not running (start opencode, then samsara reconnects)")?;
+    let (api, is_configured) = match configured_api()? {
+        Some(api) => (api, true),
+        None => (registered_api()?, false),
+    };
+    // Only a configured server is reloaded by dispose; a registered daemon by SIGTERM.
+    let reload_api = is_configured.then_some(&api);
 
-    let mut url = format!("{}/api/event", reg.url.trim_end_matches('/'));
-    if let Some(d) = dir {
-        url.push_str(&format!("?directory={}", urlencode(d)));
-    }
-
-    let mut req = client.get(&url);
-    if let Some(auth) = local::basic_auth_header()? {
-        req = req.header(AUTHORIZATION, auth);
-    }
-    let resp = req.send().await?.error_for_status()?;
+    // `/global/event` carries every directory's events. `/api/event` is bound to a single
+    // directory's instance (and ends when that instance is disposed), so it misses sessions
+    // in other projects. Use it only when the user pins a directory with `--dir`.
+    let path = match dir {
+        Some(d) => format!("/api/event?directory={}", urlencode(d)),
+        None => "/global/event".to_string(),
+    };
+    let url = format!("{}{path}", api.base());
+    let resp = api
+        .request(reqwest::Method::GET, &path)
+        .send()
+        .await?
+        .error_for_status()?;
     tracing::info!("subscribed to {url}");
 
     let mut stream = resp.bytes_stream().eventsource();
@@ -177,9 +205,18 @@ async fn connect_and_watch(
             continue;
         };
         if let Some(mut hit) = detect_limit(&json).or_else(|| detect_hard_limit(&json)) {
+            if guard.suppressed(now_secs()) {
+                tracing::debug!("ignoring limit event inside post-rotation settle window");
+                continue;
+            }
             hit.session = find_session_id(&json);
+            let directory = json
+                .get("directory")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             usage.flush(); // count the burned key's active time up to the limit
-            handle_hit(hit, default_cooldown).await?;
+            handle_hit(hit, directory, default_cooldown, reload_api).await?;
+            guard.arm(now_secs());
             usage.relabel(KeyStore::load().ok().and_then(|s| s.active));
             // After rotating we SIGTERM the server; the stream will drop and we reconnect.
         }
@@ -187,7 +224,32 @@ async fn connect_and_watch(
     Ok(())
 }
 
-async fn handle_hit(hit: LimitHit, default_cooldown: Duration) -> Result<()> {
+/// Build the client for the configured `opencode serve`, if `opencode_url` is set.
+fn configured_api() -> Result<Option<Api>> {
+    let settings = Settings::load()?;
+    let Some(url) = settings.opencode_url else {
+        return Ok(None);
+    };
+    let password = crate::config::opencode_password()?.context(
+        "opencode_url is set but no password is stored — run `samsara config --opencode-password-stdin`",
+    )?;
+    Ok(Some(Api::new(&url, Some(password))?))
+}
+
+/// Client for a registered lildax daemon (its registration file + password).
+fn registered_api() -> Result<Api> {
+    let reg = local::registration()?
+        .filter(|r| local::pid_alive(r.pid))
+        .context("opencode is not running or not registered (set `samsara config --opencode-url`, or start `opencode serve`)")?;
+    Api::new(&reg.url, local::password()?)
+}
+
+async fn handle_hit(
+    hit: LimitHit,
+    directory: Option<String>,
+    default_cooldown: Duration,
+    reload_api: Option<&Api>,
+) -> Result<()> {
     let mut store = KeyStore::load()?;
     let active = store.active.clone().unwrap_or_else(|| "(none)".into());
     tracing::warn!(
@@ -196,14 +258,31 @@ async fn handle_hit(hit: LimitHit, default_cooldown: Duration) -> Result<()> {
         hit.retry_after_secs
     );
     let session = hit.session.clone();
-    match rotor::rotate(&mut store, &hit, default_cooldown)? {
+    match rotor::rotate(&mut store, &hit, default_cooldown, reload_api).await? {
         rotor::Outcome::Switched { from, to } => {
             println!("{}", crate::ui::comet(from.as_deref().unwrap_or("?"), &to));
             crate::notify::rotation(from.as_deref(), &to).await;
-            if let Some(sid) = session {
-                tracing::info!(
-                    "session {sid} will continue on '{to}' at opencode's next interaction"
-                );
+            match (session.as_deref(), reload_api) {
+                (Some(sid), Some(api)) => {
+                    // The reload ends the turn that hit the limit (opencode tears down the
+                    // instance's fibers), so continue it on the new key. Give the server a
+                    // moment to finish tearing down first.
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                    match api.resume(sid, directory.as_deref()).await {
+                        Ok(Some(p)) => tracing::warn!(
+                            "session {sid}: re-sent your last prompt ({} chars) on '{to}'",
+                            p.text.chars().count()
+                        ),
+                        Ok(None) => {
+                            tracing::info!("session {sid}: no unanswered prompt to re-send")
+                        }
+                        Err(e) => tracing::warn!("could not resume session {sid}: {e:#}"),
+                    }
+                }
+                (Some(sid), None) => {
+                    tracing::info!("session {sid} hit the limit; send your message again")
+                }
+                (None, _) => {}
             }
         }
         rotor::Outcome::AllCooling { resume_at } => {
@@ -380,6 +459,15 @@ fn detect_limit(value: &Value) -> Option<LimitHit> {
                     })
                     .unwrap_or("usage limit reached")
                     .to_string();
+                // opencode's `next` is only a real reset time for account (Go) limits that sent
+                // a retry-after header. Otherwise it's a seconds-long backoff (free tier), and
+                // opencode writes "reset in ." when it has no reset time at all.
+                let reason = obj
+                    .get("action")
+                    .and_then(|a| a.get("reason"))
+                    .and_then(|r| r.as_str())
+                    .unwrap_or_default();
+                let reset_known = reason == "account_rate_limit" && !message.contains("reset in .");
                 let retry_after_secs = obj
                     .get("next")
                     .and_then(|n| n.as_f64())
@@ -387,7 +475,8 @@ fn detect_limit(value: &Value) -> Option<LimitHit> {
                         let next_secs = (next_ms / 1000.0).round() as i64;
                         (next_secs - now_secs() as i64).max(0) as u64
                     })
-                    .filter(|&s| s > 0);
+                    .filter(|&s| s > 0)
+                    .filter(|_| reset_known);
                 return Some(LimitHit {
                     retry_after_secs,
                     message,
@@ -439,6 +528,52 @@ mod tests {
         assert!(hit.message.contains("usage limit"));
         let ra = hit.retry_after_secs.expect("retry_after from next");
         assert!((3595..=3605).contains(&ra), "got {ra}");
+    }
+
+    #[test]
+    fn free_tier_limit_uses_default_cooldown_not_seconds_backoff() {
+        // retry.ts: FreeUsageLimitError → free_tier_limit; `next` is only a seconds backoff.
+        let ev = json!({"type":"session.status","data":{"sessionID":"ses_1","status":{
+            "type":"retry","attempt":1,"message":"Free usage exceeded, subscribe to Go - https://opencode.ai/go",
+            "action":{"reason":"free_tier_limit","provider":"opencode"},
+            "next": (now_secs() as f64 + 5.0) * 1000.0}}});
+        let hit = detect_limit(&ev).expect("should detect");
+        assert_eq!(hit.retry_after_secs, None);
+    }
+
+    #[test]
+    fn go_limit_without_retry_after_uses_default_cooldown() {
+        // retry.ts: no retry-after header → resetIn is empty → "reset in ." in the message.
+        let ev = json!({"type":"session.status","data":{"sessionID":"ses_1","status":{
+            "type":"retry","attempt":1,
+            "message":"Go usage limit reached. It will reset in . To continue - https://x",
+            "action":{"reason":"account_rate_limit","provider":"opencode"},
+            "next": (now_secs() as f64 + 3.0) * 1000.0}}});
+        let hit = detect_limit(&ev).expect("should detect");
+        assert_eq!(hit.retry_after_secs, None);
+    }
+
+    #[test]
+    fn go_limit_with_retry_after_uses_reset_window() {
+        let ev = json!({"type":"session.status","data":{"sessionID":"ses_1","status":{
+            "type":"retry","attempt":1,
+            "message":"Go usage limit reached. It will reset in 5 hours",
+            "action":{"reason":"account_rate_limit","provider":"opencode"},
+            "next": (now_secs() as f64 + 18000.0) * 1000.0}}});
+        let hit = detect_limit(&ev).expect("should detect");
+        let ra = hit.retry_after_secs.expect("reset window known");
+        assert!((17995..=18005).contains(&ra), "got {ra}");
+        assert_eq!(find_session_id(&ev).as_deref(), Some("ses_1"));
+    }
+
+    #[test]
+    fn guard_suppresses_only_within_settle_window() {
+        let mut g = HitGuard::default();
+        assert!(!g.suppressed(100), "fresh guard must not suppress");
+        g.arm(100);
+        assert!(g.suppressed(100));
+        assert!(g.suppressed(100 + SETTLE_SECS - 1));
+        assert!(!g.suppressed(100 + SETTLE_SECS));
     }
 
     #[test]
