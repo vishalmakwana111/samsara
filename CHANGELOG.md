@@ -3,6 +3,15 @@
 All notable changes to samsara are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.2.4]
+
+### Added
+- **Account rotation for `/connect` logins.** When a console account manages the `opencode`
+  provider (which overrides `auth.json`), samsara switches between logged-in accounts on a
+  paid-plan limit, reloads opencode, and re-sends the last message. Free-tier limits never switch.
+- `samsara accounts` lists logged-in opencode accounts with their cooldowns.
+- The daemon starts without any keys when an opencode server is configured.
+
 ## [0.2.3]
 
 ### Added
@@ -91,7 +100,8 @@ Initial release.
 - One-click `install.sh`, CI (fmt/clippy/test on Linux + macOS), and tag-driven release
   binaries for macOS (arm64/x64) and Linux (arm64/x64, musl-static).
 
-[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/vishalmakwana111/samsara/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/vishalmakwana111/samsara/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/vishalmakwana111/samsara/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/vishalmakwana111/samsara/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/vishalmakwana111/samsara/compare/v0.2.0...v0.2.1

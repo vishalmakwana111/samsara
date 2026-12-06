@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// One-time setup: finds opencode, creates the server password, and saves the config.
     Setup,
+    /// List the opencode accounts you're logged in to (via `/connect`), with cooldowns.
+    Accounts,
     /// Open the opencode TUI attached to samsara's server. Extra args go to opencode.
     Opencode {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -192,6 +194,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Secure { action } => cmd_secure(action),
         Command::Watch => crate::watcher::watch().await,
         Command::Setup => crate::server::setup(),
+        Command::Accounts => crate::accounts::list().await,
         Command::Opencode { args } => crate::server::attach(args),
         Command::Daemon {
             default_cooldown,

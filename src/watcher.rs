@@ -29,7 +29,8 @@ pub async fn run(
 ) -> Result<()> {
     if !debug_events {
         let store = KeyStore::load()?;
-        if store.keys.is_empty() {
+        // With a configured server, a logged-in console account works without any keys.
+        if store.keys.is_empty() && Settings::load()?.opencode_url.is_none() {
             anyhow::bail!("no keys in the pool — add some with `samsara add <key>` first");
         }
         // single-instance guard
@@ -227,7 +228,7 @@ async fn connect_and_watch(
 }
 
 /// Build the client for the configured `opencode serve`, if `opencode_url` is set.
-fn configured_api() -> Result<Option<Api>> {
+pub fn configured_api() -> Result<Option<Api>> {
     let settings = Settings::load()?;
     let Some(url) = settings.opencode_url else {
         return Ok(None);
@@ -246,12 +247,74 @@ fn registered_api() -> Result<Api> {
     Api::new(&reg.url, local::password()?)
 }
 
+/// The reload ends the turn that hit the limit (opencode tears down the instance's
+/// fibers), so continue it on the new credential. Give the server a moment to finish
+/// tearing down first.
+async fn resume_session(api: &Api, sid: &str, directory: Option<&str>, to: &str) {
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    match api.resume(sid, directory).await {
+        Ok(Some(p)) => tracing::warn!(
+            "session {sid}: re-sent your last prompt ({} chars) on '{to}'",
+            p.text.chars().count()
+        ),
+        Ok(None) => tracing::info!("session {sid}: no unanswered prompt to re-send"),
+        Err(e) => tracing::warn!("could not resume session {sid}: {e:#}"),
+    }
+}
+
+/// Limit on a console-managed provider: rotate opencode accounts, not keys.
+async fn handle_account_hit(
+    api: &Api,
+    hit: LimitHit,
+    directory: Option<String>,
+    default_cooldown: Duration,
+) -> Result<()> {
+    tracing::warn!(
+        "usage limit hit on the active opencode account: {} (retry_after={:?}s)",
+        hit.message,
+        hit.retry_after_secs
+    );
+    match crate::accounts::rotate(api, &hit, default_cooldown).await? {
+        crate::accounts::Outcome::Switched { from, to } => {
+            println!("{}", crate::ui::comet(from.as_deref().unwrap_or("?"), &to));
+            crate::notify::rotation(from.as_deref(), &to).await;
+            if let Some(sid) = hit.session.as_deref() {
+                resume_session(api, sid, directory.as_deref(), &to).await;
+            }
+        }
+        crate::accounts::Outcome::AllCooling { resume_at } => {
+            let wait = resume_at.saturating_sub(now_secs());
+            tracing::warn!(
+                "every opencode account is cooling; soonest reset in {}",
+                crate::ui::fmt_dur(wait)
+            );
+            crate::notify::exhausted(wait).await;
+        }
+        crate::accounts::Outcome::FreeTierSkipped { account } => tracing::warn!(
+            "free-tier limit on {}; samsara does not switch accounts on free-tier limits — add credits or Go to keep going",
+            account.as_deref().unwrap_or("the active account")
+        ),
+        crate::accounts::Outcome::NoOtherAccount => tracing::warn!(
+            "limit hit, but only one opencode account is logged in — add another with `/connect`"
+        ),
+    }
+    Ok(())
+}
+
 async fn handle_hit(
     hit: LimitHit,
     directory: Option<String>,
     default_cooldown: Duration,
     reload_api: Option<&Api>,
 ) -> Result<()> {
+    // A logged-in console account overrides auth.json, so rotate accounts instead of keys.
+    if let Some(api) = reload_api {
+        match api.console_manages_opencode().await {
+            Ok(true) => return handle_account_hit(api, hit, directory, default_cooldown).await,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("could not read opencode console state: {e:#}"),
+        }
+    }
     let mut store = KeyStore::load()?;
     let active = store.active.clone().unwrap_or_else(|| "(none)".into());
     tracing::warn!(
@@ -265,22 +328,7 @@ async fn handle_hit(
             println!("{}", crate::ui::comet(from.as_deref().unwrap_or("?"), &to));
             crate::notify::rotation(from.as_deref(), &to).await;
             match (session.as_deref(), reload_api) {
-                (Some(sid), Some(api)) => {
-                    // The reload ends the turn that hit the limit (opencode tears down the
-                    // instance's fibers), so continue it on the new key. Give the server a
-                    // moment to finish tearing down first.
-                    tokio::time::sleep(Duration::from_millis(750)).await;
-                    match api.resume(sid, directory.as_deref()).await {
-                        Ok(Some(p)) => tracing::warn!(
-                            "session {sid}: re-sent your last prompt ({} chars) on '{to}'",
-                            p.text.chars().count()
-                        ),
-                        Ok(None) => {
-                            tracing::info!("session {sid}: no unanswered prompt to re-send")
-                        }
-                        Err(e) => tracing::warn!("could not resume session {sid}: {e:#}"),
-                    }
-                }
+                (Some(sid), Some(api)) => resume_session(api, sid, directory.as_deref(), &to).await,
                 (Some(sid), None) => {
                     tracing::info!("session {sid} hit the limit; send your message again")
                 }
@@ -417,6 +465,7 @@ fn detect_hard_limit(value: &Value) -> Option<LimitHit> {
         retry_after_secs: None,
         message: format!("{marker} (hard limit)"),
         session: None,
+        free_tier: false,
     })
 }
 
@@ -483,6 +532,7 @@ fn detect_limit(value: &Value) -> Option<LimitHit> {
                     retry_after_secs,
                     message,
                     session: None,
+                    free_tier: reason == "free_tier_limit",
                 });
             }
             obj.values().find_map(detect_limit)
