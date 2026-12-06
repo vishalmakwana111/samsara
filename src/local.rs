@@ -1,14 +1,12 @@
 //! Talking to (and controlling) the local opencode daemon.
 //!
-//! Discovery mirrors `packages/cli/src/services/daemon.ts`: a `server.json`
-//! `{ url, pid, version }` plus a `password` file, both in the state dir. The server
-//! authenticates with HTTP Basic `opencode:<password>` (`packages/server/src/auth.ts:52-63`).
-//!
-//! Because opencode caches provider config with an infinite TTL
-//! (`packages/opencode/src/config/config.ts:281-289`), a running daemon will not notice a
-//! swapped auth.json key until it restarts. `reload()` stops the daemon (SIGTERM); the next
-//! opencode client request respawns it (`opencode serve --register`) and re-reads auth.json.
+//! Two ways samsara finds opencode:
+//! - the configured `opencode serve` (`opencode_url` in config.json) — preferred, verified
+//!   against opencode 1.18.32; see `opencode_api.rs`.
+//! - a registration file `server.json` written by `lildax` (`packages/cli`), which the shipped
+//!   `opencode` binary does not write. Kept for compatibility; `reload()` SIGTERMs that daemon.
 
+use crate::config::Settings;
 use crate::paths;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -50,14 +48,6 @@ pub fn password() -> Result<Option<String>> {
             .trim()
             .to_string(),
     ))
-}
-
-/// The HTTP Basic auth header value for the local server, if a password exists.
-pub fn basic_auth_header() -> Result<Option<String>> {
-    Ok(password()?.map(|pw| {
-        use base64_lite::encode;
-        format!("Basic {}", encode(format!("opencode:{pw}").as_bytes()))
-    }))
 }
 
 /// Is a pid currently alive? (signal 0 probe)
@@ -118,43 +108,25 @@ pub fn credential_override_warning() -> Option<String> {
     }
 }
 
-/// Minimal base64 (standard alphabet, with padding) to avoid an extra crate for one header.
-mod base64_lite {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    pub fn encode(input: &[u8]) -> String {
-        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-        for chunk in input.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
-            out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
-            out.push(if chunk.len() > 1 {
-                ALPHABET[((n >> 6) & 63) as usize] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                ALPHABET[(n & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-        out
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::encode;
-        #[test]
-        fn known_vectors() {
-            assert_eq!(encode(b"opencode:pw"), "b3BlbmNvZGU6cHc=");
-            assert_eq!(encode(b""), "");
-            assert_eq!(encode(b"f"), "Zg==");
-            assert_eq!(encode(b"fo"), "Zm8=");
-            assert_eq!(encode(b"foo"), "Zm9v");
-        }
-    }
+/// Whether the configured `opencode serve` (`opencode_url`) accepts TCP connections.
+/// `None` if no URL is configured. A plain socket probe, so it is safe in sync code.
+pub fn configured_server_reachable() -> Option<bool> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+    let url = Settings::load().ok()?.opencode_url?;
+    let (scheme, rest) = url.split_once("://")?;
+    let hostport = rest.split('/').next()?;
+    let addr = if hostport.contains(':') {
+        hostport.to_string()
+    } else if scheme == "https" {
+        format!("{hostport}:443")
+    } else {
+        format!("{hostport}:80")
+    };
+    let reachable = addr
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some_and(|sock| TcpStream::connect_timeout(&sock, Duration::from_millis(500)).is_ok());
+    Some(reachable)
 }

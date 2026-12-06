@@ -37,6 +37,12 @@ pub struct Settings {
     /// Store key secrets in the OS keychain instead of plaintext keys.json.
     #[serde(default)]
     pub keychain: bool,
+    /// Base URL of a user-run `opencode serve` (e.g. http://127.0.0.1:4096). When set,
+    /// samsara connects to it and reloads keys by disposing its instances (no SIGTERM).
+    /// Its password lives in `opencode-password` next to this file. When unset, samsara
+    /// uses the registration file opencode writes for `lildax` daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_url: Option<String>,
 }
 
 impl Default for Settings {
@@ -47,8 +53,39 @@ impl Default for Settings {
             notify_banner: false,
             notify_webhook: None,
             keychain: false,
+            opencode_url: None,
         }
     }
+}
+
+fn opencode_password_path() -> Result<std::path::PathBuf> {
+    Ok(paths::samsara_config_dir()?.join("opencode-password"))
+}
+
+/// The stored password for the configured `opencode serve`, if any.
+pub fn opencode_password() -> Result<Option<String>> {
+    let path = opencode_password_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let pw = text.trim().to_string();
+    Ok((!pw.is_empty()).then_some(pw))
+}
+
+/// Store (0600) the password for the configured `opencode serve`.
+pub fn set_opencode_password(password: &str) -> Result<()> {
+    fsx::write_secure(&opencode_password_path()?, password.as_bytes())
+}
+
+/// Remove the stored `opencode serve` password, if any.
+pub fn clear_opencode_password() -> Result<()> {
+    let path = opencode_password_path()?;
+    if path.exists() {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(())
 }
 
 impl Settings {

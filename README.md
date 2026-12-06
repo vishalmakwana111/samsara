@@ -117,15 +117,39 @@ and atomically replaces itself. (If samsara is installed somewhere that needs ro
 opencode reads its Zen credential from `~/.local/share/opencode/auth.json` under the
 `opencode` provider. samsara keeps its own key pool and:
 
-1. **Watches** opencode's local event stream (`GET /api/event`, SSE, HTTP Basic auth) for the
-   usage-limit signal opencode already emits — a session retry with
-   `reason: account_rate_limit` / `free_tier_limit`, carrying the reset time.
-2. **Rotates** on a hit: cools the exhausted key until reset (from `retry-after`, else a
-   configurable default), then rewrites `auth.json` to the next available key — **preserving
-   your other providers** (e.g. OpenRouter) and keeping mode `0600`.
-3. **Reloads** opencode: a running daemon caches provider config with an *infinite* TTL, so
-   samsara restarts it (SIGTERM the registered pid). opencode auto-respawns on the next
-   request and re-reads the new key. Sessions are durable, so nothing is lost.
+1. **Watches** opencode's event stream (`GET /global/event`, SSE, HTTP Basic auth) for the
+   usage-limit signal — a `session.status` event with `type: retry` and
+   `action.reason: account_rate_limit` (Go limit, reset time known from `retry-after`) or
+   `free_tier_limit` (free model, no reset time → the default cooldown applies).
+2. **Rotates** on a hit: cools the exhausted key, then rewrites `auth.json` to the next
+   available key — **preserving your other providers** (e.g. OpenRouter) and keeping mode `0600`.
+3. **Reloads** opencode: opencode caches each instance's provider config (including the key)
+   until the instance is disposed. With a configured server, samsara calls
+   `POST /global/dispose`, so the next request reads the new key. The server and your TUI keep
+   running.
+4. **Continues** the session: the reload ends the turn that hit the limit, so samsara re-sends
+   that session's last unanswered text prompt (same model and agent) on the new key. Prompts
+   with files or other non-text parts are not re-sent; samsara logs a message to send them again.
+
+### Setup with a configured `opencode serve` (recommended)
+
+opencode's TUI does not expose a server samsara can reach. Run opencode as a server and attach
+the TUI to it:
+
+```sh
+export OPENCODE_SERVER_PASSWORD='choose-a-password'
+opencode serve --port 4096                     # keep running (e.g. in tmux or a launchd job)
+opencode attach http://127.0.0.1:4096          # use this instead of plain `opencode`
+
+printf '%s\n' "$OPENCODE_SERVER_PASSWORD" | samsara config --opencode-url http://127.0.0.1:4096 --opencode-password-stdin
+samsara service install                        # daemon watches the server and rotates keys
+```
+
+Rotation was tested end to end against `opencode serve` from opencode 1.18.32. The `attach` step
+comes from opencode's source and was not run interactively. Samsara does not start or restart
+the server itself.
+Without `opencode_url`, samsara only works with the `lildax` registration file, which the
+shipped `opencode` binary does not write.
 
 ## The look — a constellation
 

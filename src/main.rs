@@ -10,6 +10,7 @@ mod keystore;
 mod local;
 mod model;
 mod notify;
+mod opencode_api;
 mod paths;
 mod rotor;
 mod secrets;

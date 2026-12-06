@@ -98,6 +98,15 @@ pub enum Command {
         /// Remove the configured webhook.
         #[arg(long)]
         clear_webhook: bool,
+        /// URL of your `opencode serve`, e.g. http://127.0.0.1:4096 (see README).
+        #[arg(long)]
+        opencode_url: Option<String>,
+        /// Read the `opencode serve` password from stdin (kept out of shell history).
+        #[arg(long)]
+        opencode_password_stdin: bool,
+        /// Forget the `opencode serve` URL and password.
+        #[arg(long)]
+        clear_opencode: bool,
     },
     /// Update samsara to the latest release (self-update).
     Update {
@@ -158,7 +167,19 @@ pub async fn run(cli: Cli) -> Result<()> {
             banner,
             webhook,
             clear_webhook,
-        } => cmd_config(cooldown, policy, banner, webhook, clear_webhook),
+            opencode_url,
+            opencode_password_stdin,
+            clear_opencode,
+        } => cmd_config(
+            cooldown,
+            policy,
+            banner,
+            webhook,
+            clear_webhook,
+            opencode_url,
+            opencode_password_stdin,
+            clear_opencode,
+        ),
         Command::Update { force } => crate::update::run(force).await,
         Command::Service { action } => crate::service::run(action),
         Command::Secure { action } => cmd_secure(action),
@@ -470,11 +491,16 @@ fn cmd_status() -> Result<()> {
 
     dim(
         "opencode",
-        match local::registration()? {
-            Some(reg) if local::pid_alive(reg.pid) => {
+        match (local::configured_server_reachable(), local::registration()?) {
+            (Some(true), _) => ui::paint(ui::GREEN, "serving (configured opencode serve)"),
+            (Some(false), _) => ui::paint(
+                ui::ASH,
+                "configured opencode serve not reachable — start `opencode serve`",
+            ),
+            (None, Some(reg)) if local::pid_alive(reg.pid) => {
                 ui::paint(ui::GREEN, &format!("running (pid {})", reg.pid))
             }
-            _ => ui::paint(ui::ASH, "not running"),
+            (None, _) => ui::paint(ui::ASH, "not running (set `samsara config --opencode-url`)"),
         },
     );
 
@@ -696,15 +722,43 @@ fn cmd_history(limit: usize) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the `config` flags one-to-one
 fn cmd_config(
     cooldown: Option<humantime::Duration>,
     policy: Option<String>,
     banner: Option<bool>,
     webhook: Option<String>,
     clear_webhook: bool,
+    opencode_url: Option<String>,
+    opencode_password_stdin: bool,
+    clear_opencode: bool,
 ) -> Result<()> {
     let mut s = Settings::load()?;
     let mut changed = false;
+    if opencode_password_stdin {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        let pw = line.trim();
+        anyhow::ensure!(!pw.is_empty(), "no password on stdin");
+        crate::config::set_opencode_password(pw)?;
+        println!(
+            "{}",
+            ui::mark(ui::GOLD, "✧", "opencode password stored (0600)")
+        );
+    }
+    if let Some(url) = opencode_url {
+        anyhow::ensure!(
+            url.starts_with("http://") || url.starts_with("https://"),
+            "--opencode-url must start with http:// or https://"
+        );
+        s.opencode_url = Some(url.trim_end_matches('/').to_string());
+        changed = true;
+    }
+    if clear_opencode {
+        s.opencode_url = None;
+        crate::config::clear_opencode_password()?;
+        changed = true;
+    }
     if let Some(cd) = cooldown {
         s.default_cooldown_secs = cd.as_secs();
         changed = true;
@@ -741,6 +795,12 @@ fn cmd_config(
     dim(
         "notify-webhook",
         s.notify_webhook.clone().unwrap_or_else(|| "(none)".into()),
+    );
+    dim(
+        "opencode-url",
+        s.opencode_url
+            .clone()
+            .unwrap_or_else(|| "(none — uses registered daemon)".into()),
     );
     println!();
     Ok(())

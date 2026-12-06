@@ -70,7 +70,12 @@ pub fn decide(
 
 /// Full side-effecting rotation: decide, persist, mirror to auth.json, reload the daemon,
 /// and record the event in history.
-pub fn rotate(store: &mut KeyStore, hit: &LimitHit, default_cooldown: Duration) -> Result<Outcome> {
+pub async fn rotate(
+    store: &mut KeyStore,
+    hit: &LimitHit,
+    default_cooldown: Duration,
+    reload_api: Option<&crate::opencode_api::Api>,
+) -> Result<Outcome> {
     let policy = crate::config::Settings::load()
         .map(|s| s.policy)
         .unwrap_or_default();
@@ -89,12 +94,20 @@ pub fn rotate(store: &mut KeyStore, hit: &LimitHit, default_cooldown: Duration) 
                     .to(to.clone())
                     .note(hit.message.clone()),
             );
-            match local::reload() {
-                Ok(true) => tracing::info!("restarted opencode daemon to load key '{to}'"),
-                Ok(false) => {
-                    tracing::info!("opencode not running; key '{to}' applies on next start")
-                }
-                Err(e) => tracing::warn!("could not reload daemon: {e:#}"),
+            match reload_api {
+                // Configured `opencode serve`: dispose its instances so the new key is read.
+                Some(api) => match api.reload_providers().await {
+                    Ok(()) => tracing::info!("reloaded opencode with key '{to}'"),
+                    Err(e) => tracing::warn!("could not reload opencode for key '{to}': {e:#}"),
+                },
+                // Registered lildax daemon: restart it (it caches provider config).
+                None => match local::reload() {
+                    Ok(true) => tracing::info!("restarted opencode daemon to load key '{to}'"),
+                    Ok(false) => {
+                        tracing::info!("opencode not running; key '{to}' applies on next start")
+                    }
+                    Err(e) => tracing::warn!("could not reload daemon: {e:#}"),
+                },
             }
         }
         Outcome::AllCooling { .. } => crate::history::append(

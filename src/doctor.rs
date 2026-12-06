@@ -97,13 +97,18 @@ pub async fn run() -> Result<()> {
     }
 
     // 5. opencode reachable
-    match local::registration()? {
-        Some(reg) if local::pid_alive(reg.pid) => {
+    match (local::configured_server_reachable(), local::registration()?) {
+        (Some(true), _) => line(Level::Ok, "configured opencode serve is reachable"),
+        (Some(false), _) => line(
+            Level::Warn,
+            "configured opencode serve is not reachable (start `opencode serve`)",
+        ),
+        (None, Some(reg)) if local::pid_alive(reg.pid) => {
             line(Level::Ok, &format!("opencode running (pid {})", reg.pid))
         }
-        _ => line(
+        (None, _) => line(
             Level::Warn,
-            "opencode not running (the daemon reconnects when it starts)",
+            "no opencode server configured — run `samsara config --opencode-url <url>`",
         ),
     }
 
